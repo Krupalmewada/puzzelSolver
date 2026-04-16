@@ -8,7 +8,7 @@ import { usePuzzleStore } from "../store/puzzleStore";
 
 export default function BorderPage() {
   const navigate = useNavigate();
-  const { puzzleId, setBorderImage, setStatus } = usePuzzleStore();
+  const { puzzleId, setBorderImage, setStatus, markPlaced } = usePuzzleStore();
   const [image, setImage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -41,6 +41,13 @@ export default function BorderPage() {
 
       setResult(data);
       setBorderImage(image);
+
+      // Mark all border grid cells as placed (for region narrowing)
+      if (data.borderGridIds) {
+        for (const id of data.borderGridIds) {
+          markPlaced(id);
+        }
+      }
     } catch (err) {
       setError(String(err));
     } finally {

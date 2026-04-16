@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import AppShell from "../components/layout/AppShell";
 import Card from "../components/ui/Card";
@@ -10,12 +10,48 @@ import { type PieceCount, getPuzzleMode } from "../types/puzzle";
 
 const PIECE_OPTIONS: PieceCount[] = [25, 100, 250, 500, 1000];
 
+interface ImageInfo {
+  width: number;
+  height: number;
+  megapixels: number;
+  fileSize: number; // bytes
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getGridCellQuality(
+  imgWidth: number,
+  imgHeight: number,
+  pieceCount: number,
+  widthIn: number,
+  heightIn: number,
+): { cellW: number; cellH: number; rating: "excellent" | "good" | "poor" | "bad" } {
+  const ratio = widthIn / heightIn;
+  const cols = Math.round(Math.sqrt(pieceCount * ratio));
+  const rows = Math.round(pieceCount / cols);
+  const cellW = Math.floor(imgWidth / cols);
+  const cellH = Math.floor(imgHeight / rows);
+  const minDim = Math.min(cellW, cellH);
+
+  let rating: "excellent" | "good" | "poor" | "bad";
+  if (minDim >= 150) rating = "excellent";
+  else if (minDim >= 80) rating = "good";
+  else if (minDim >= 40) rating = "poor";
+  else rating = "bad";
+
+  return { cellW, cellH, rating };
+}
+
 export default function SetupPage() {
   const navigate = useNavigate();
   const { setImage, setPieceCount, setMode, setDimensions, setStatus } =
     usePuzzleStore();
 
   const [localImage, setLocalImage] = useState<string | null>(null);
+  const [imageInfo, setImageInfo] = useState<ImageInfo | null>(null);
   const [localCount, setLocalCount] = useState<PieceCount | null>(null);
   const [widthIn, setWidthIn] = useState(12);
   const [heightIn, setHeightIn] = useState(9);
@@ -24,9 +60,26 @@ export default function SetupPage() {
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const fileSize = file.size;
+
+    // Read full resolution — no compression
     const reader = new FileReader();
     reader.onload = (ev) => {
-      if (ev.target?.result) setLocalImage(ev.target.result as string);
+      if (!ev.target?.result) return;
+      const dataUrl = ev.target.result as string;
+
+      // Measure actual pixel dimensions
+      const img = new Image();
+      img.onload = () => {
+        setImageInfo({
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+          megapixels: (img.naturalWidth * img.naturalHeight) / 1_000_000,
+          fileSize,
+        });
+        setLocalImage(dataUrl);
+      };
+      img.src = dataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -42,6 +95,18 @@ export default function SetupPage() {
     }
     setUnit(newUnit);
   };
+
+  // Compute grid cell quality whenever image or piece count changes
+  const cellQuality = useMemo(() => {
+    if (!imageInfo || !localCount) return null;
+    return getGridCellQuality(
+      imageInfo.width,
+      imageInfo.height,
+      localCount,
+      widthIn,
+      heightIn,
+    );
+  }, [imageInfo, localCount, widthIn, heightIn]);
 
   const mode = localCount ? getPuzzleMode(localCount) : null;
   const canProceed = localImage && localCount && widthIn > 0 && heightIn > 0;
@@ -69,7 +134,7 @@ export default function SetupPage() {
         <PixelText text="SETUP" size="md" />
 
         <Card className="w-full flex flex-col gap-6">
-          {/* Step 1 */}
+          {/* Step 1 — Image Upload */}
           <div>
             <p className="font-body font-semibold text-sky-700 text-sm mb-3">
               1. Upload puzzle box image
@@ -101,22 +166,59 @@ export default function SetupPage() {
                     Drop puzzle image here
                   </p>
                   <p className="font-body text-sky-400 text-xs">
-                    tap to browse
+                    Use the highest resolution available for best accuracy
                   </p>
                 </div>
               )}
             </div>
-            {localImage && (
-              <button
-                onClick={() => setLocalImage(null)}
-                className="mt-1 text-xs text-sky-400 hover:text-sky-600 font-body"
-              >
-                × Remove
-              </button>
+
+            {/* Image resolution info */}
+            {localImage && imageInfo && (
+              <div className="mt-2 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`inline-block w-2 h-2 rounded-full ${
+                      imageInfo.megapixels >= 8
+                        ? "bg-green-400"
+                        : imageInfo.megapixels >= 3
+                          ? "bg-amber-400"
+                          : "bg-red-400"
+                    }`}
+                  />
+                  <p className="font-body text-sky-600 text-xs font-semibold">
+                    {imageInfo.width} × {imageInfo.height}
+                    <span className="text-sky-400 font-normal ml-1">
+                      ({imageInfo.megapixels.toFixed(1)} MP · {formatFileSize(imageInfo.fileSize)})
+                    </span>
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    setLocalImage(null);
+                    setImageInfo(null);
+                  }}
+                  className="text-xs text-sky-400 hover:text-sky-600 font-body"
+                >
+                  × Remove
+                </button>
+              </div>
+            )}
+
+            {/* Resolution warning */}
+            {imageInfo && imageInfo.megapixels < 3 && (
+              <div className="mt-2 bg-amber-50/60 border border-amber-200/60 rounded-[12px] p-3">
+                <p className="font-body text-amber-600 text-xs font-semibold">
+                  ⚠️ Low resolution image
+                </p>
+                <p className="font-body text-amber-500 text-xs">
+                  For better accuracy, use a higher resolution photo (8MP+).
+                  Try photographing the box lid up close or scanning it.
+                </p>
+              </div>
             )}
           </div>
 
-          {/* Step 2 */}
+          {/* Step 2 — Dimensions */}
           <div>
             <div className="flex items-center justify-between mb-3">
               <p className="font-body font-semibold text-sky-700 text-sm">
@@ -169,7 +271,7 @@ export default function SetupPage() {
             </p>
           </div>
 
-          {/* Step 3 */}
+          {/* Step 3 — Piece Count */}
           <div>
             <p className="font-body font-semibold text-sky-700 text-sm mb-3">
               3. How many pieces?
@@ -180,6 +282,66 @@ export default function SetupPage() {
               onSelect={setLocalCount}
             />
           </div>
+
+          {/* Grid cell quality indicator */}
+          {cellQuality && imageInfo && (
+            <div
+              className={`rounded-[16px] p-4 border ${
+                cellQuality.rating === "excellent"
+                  ? "bg-green-50/60 border-green-200/60"
+                  : cellQuality.rating === "good"
+                    ? "bg-sky-50/60 border-sky-200/60"
+                    : cellQuality.rating === "poor"
+                      ? "bg-amber-50/60 border-amber-200/60"
+                      : "bg-red-50/60 border-red-200/60"
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <span className="text-lg">
+                  {cellQuality.rating === "excellent"
+                    ? "🟢"
+                    : cellQuality.rating === "good"
+                      ? "🔵"
+                      : cellQuality.rating === "poor"
+                        ? "🟡"
+                        : "🔴"}
+                </span>
+                <div className="flex flex-col gap-1 flex-1">
+                  <p
+                    className={`font-body font-semibold text-xs ${
+                      cellQuality.rating === "excellent"
+                        ? "text-green-600"
+                        : cellQuality.rating === "good"
+                          ? "text-sky-600"
+                          : cellQuality.rating === "poor"
+                            ? "text-amber-600"
+                            : "text-red-600"
+                    }`}
+                  >
+                    {cellQuality.rating === "excellent"
+                      ? "Excellent match quality"
+                      : cellQuality.rating === "good"
+                        ? "Good match quality"
+                        : cellQuality.rating === "poor"
+                          ? "Low match quality"
+                          : "Very low match quality"}
+                  </p>
+                  <p className="font-body text-sky-500 text-xs">
+                    Each grid cell: {cellQuality.cellW} × {cellQuality.cellH} px
+                  </p>
+                  {(cellQuality.rating === "poor" ||
+                    cellQuality.rating === "bad") && (
+                    <p className="font-body text-amber-500 text-xs">
+                      Upload a higher resolution image for better accuracy.
+                      {localCount && localCount >= 500
+                        ? " At 500+ pieces, aim for 8MP or higher."
+                        : " Try using at least a 3MP image."}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Mode indicator */}
           {mode && (

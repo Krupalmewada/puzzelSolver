@@ -17,7 +17,6 @@ export default function SolvingPage() {
     setEndTime,
     setStartTime,
     puzzleId,
-    grid,
     mode,
   } = usePuzzleStore();
 
@@ -28,6 +27,8 @@ export default function SolvingPage() {
   const [scanMode, setScanMode] = useState<"camera" | "upload">("upload");
   const [cameraActive, setCameraActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confidence, setConfidence] = useState<number | null>(null);
+  const [candidatesSearched, setCandidatesSearched] = useState<number | null>(null);
   const pieceInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -41,10 +42,18 @@ export default function SolvingPage() {
       setScanning(true);
       setMatches([]);
       setError(null);
+      setConfidence(null);
+      setCandidatesSearched(null);
 
       try {
-        const result = await matchPiece(imageBase64, puzzleId);
+        const result = await matchPiece(
+          imageBase64,
+          puzzleId,
+          [...placedPieceIds]
+        );
         setMatches(result.matches || []);
+        setConfidence(result.confidence ?? null);
+        setCandidatesSearched(result.candidatesSearched ?? null);
         if (result.matches?.[0]) {
           setHighlightId(result.matches[0].piece.id);
         }
@@ -54,7 +63,7 @@ export default function SolvingPage() {
         setScanning(false);
       }
     },
-    [puzzleId],
+    [puzzleId, placedPieceIds],
   );
 
   const handlePieceUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -73,8 +82,13 @@ export default function SolvingPage() {
 
   const handleStartCamera = async () => {
     try {
+      // Request highest available camera resolution
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
+        video: {
+          facingMode: "environment",
+          width: { ideal: 4096 },
+          height: { ideal: 3072 },
+        },
       });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -89,12 +103,16 @@ export default function SolvingPage() {
   const handleCameraCapture = () => {
     if (!videoRef.current) return;
     const canvas = document.createElement("canvas");
-    const cropSize =
-      Math.min(videoRef.current.videoWidth, videoRef.current.videoHeight) * 0.5;
-    const startX = (videoRef.current.videoWidth - cropSize) / 2;
-    const startY = (videoRef.current.videoHeight - cropSize) / 2;
-    canvas.width = 224;
-    canvas.height = 224;
+    // Crop center 50% of the frame at NATIVE resolution
+    const vw = videoRef.current.videoWidth;
+    const vh = videoRef.current.videoHeight;
+    const cropSize = Math.min(vw, vh) * 0.5;
+    const startX = (vw - cropSize) / 2;
+    const startY = (vh - cropSize) / 2;
+    // Keep native crop resolution (no downscale)
+    const outSize = Math.round(cropSize);
+    canvas.width = outSize;
+    canvas.height = outSize;
     const ctx = canvas.getContext("2d")!;
     ctx.drawImage(
       videoRef.current,
@@ -104,8 +122,8 @@ export default function SolvingPage() {
       cropSize,
       0,
       0,
-      224,
-      224,
+      outSize,
+      outSize,
     );
     const dataUrl = canvas.toDataURL("image/png");
     setUploadedPiece(dataUrl);
@@ -118,6 +136,8 @@ export default function SolvingPage() {
     setMatches([]);
     setHighlightId(null);
     setUploadedPiece(null);
+    setConfidence(null);
+    setCandidatesSearched(null);
 
     if (placedPieceIds.size + 1 >= total) {
       setEndTime(Date.now());
@@ -342,7 +362,34 @@ export default function SolvingPage() {
               <p className="font-body font-semibold text-sky-700 text-xs uppercase tracking-wide">
                 Top Matches — tap to place
               </p>
-              {matches.map((m: any, i: number) => (
+              {/* Confidence indicator */}
+          {confidence !== null && (
+            <div className={`flex items-center gap-2 p-2 rounded-[12px] border ${
+              confidence >= 70
+                ? 'bg-green-50/60 border-green-200'
+                : confidence >= 40
+                ? 'bg-amber-50/60 border-amber-200'
+                : 'bg-red-50/60 border-red-200'
+            }`}>
+              <span className="text-sm">
+                {confidence >= 70 ? '✅' : confidence >= 40 ? '⚠️' : '❌'}
+              </span>
+              <div className="flex-1">
+                <p className={`font-body font-semibold text-xs ${
+                  confidence >= 70 ? 'text-green-600' : confidence >= 40 ? 'text-amber-600' : 'text-red-500'
+                }`}>
+                  {confidence}% confidence
+                </p>
+                {candidatesSearched !== null && (
+                  <p className="font-body text-sky-400 text-xs">
+                    Searched {candidatesSearched} candidates
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {matches.map((m: any, i: number) => (
                 <button
                   key={m.piece.id}
                   onClick={() => handleConfirm(m.piece.id)}

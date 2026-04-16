@@ -5,6 +5,7 @@ import { segmentPieces } from '../services/segmentation'
 import { extractContour } from '../services/contour'
 import { findCorners } from '../services/corners'
 import { extractSides } from '../services/sides'
+import { computeImageEmbedding } from '../services/imageEmbedding'
 import sharp from 'sharp'
 import { v4 as uuid } from 'uuid'
 
@@ -35,6 +36,25 @@ router.post('/process', async (req: Request, res: Response) => {
     console.log(`Grid: ${cols}x${rows}`)
 
     const pieces = await divideIntoGrid(imageBuffer, grid, imgW, imgH)
+
+    // ─── Pre-compute embeddings for all pieces ──────────────────
+    console.log(`Pre-computing embeddings for ${pieces.length} pieces...`)
+    const startEmbed = Date.now()
+
+    for (const piece of pieces) {
+      try {
+        const pieceImgBuffer = Buffer.from(
+          piece.imageDataUrl.split(',')[1], 'base64'
+        )
+        ;(piece as any).embedding = await computeImageEmbedding(pieceImgBuffer)
+      } catch (err) {
+        console.warn(`Failed to embed piece ${piece.id}:`, err)
+        ;(piece as any).embedding = null
+      }
+    }
+
+    const embedTime = Date.now() - startEmbed
+    console.log(`Embeddings computed in ${embedTime}ms (${Math.round(embedTime / pieces.length)}ms/piece)`)
 
     puzzleStore.set(puzzleId, {
       puzzleId,
@@ -107,10 +127,22 @@ router.post('/border', async (req: Request, res: Response) => {
       })
     }
 
+    // Mark border grid cells as placed in puzzle state
+    const borderGridIds: string[] = []
+    const grid = puzzle.grid
+    for (let r = 0; r < grid.rows; r++) {
+      for (let c = 0; c < grid.cols; c++) {
+        if (r === 0 || r === grid.rows - 1 || c === 0 || c === grid.cols - 1) {
+          borderGridIds.push(`${r}-${c}`)
+        }
+      }
+    }
+
     puzzleStore.set(puzzleId, {
       ...puzzle,
       borderPieces,
       borderProcessed: true,
+      borderGridIds,
     })
 
     res.json({
@@ -118,6 +150,7 @@ router.post('/border', async (req: Request, res: Response) => {
       borderPiecesFound: borderPieces.length,
       corners: borderPieces.filter((p: any) => p.isCorner).length,
       edges: borderPieces.filter((p: any) => p.isBorder).length,
+      borderGridIds,
     })
 
   } catch (err) {

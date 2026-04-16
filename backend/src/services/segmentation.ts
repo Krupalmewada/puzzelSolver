@@ -3,7 +3,7 @@ import { PixelRegion } from '../types/puzzle'
 
 export async function segmentPieces(
   imageBuffer: Buffer,
-  threshold: number = 128
+  threshold?: number
 ): Promise<PixelRegion[]> {
   const { data, info } = await sharp(imageBuffer)
     .greyscale()
@@ -13,9 +13,13 @@ export async function segmentPieces(
   const { width, height } = info
   const pixels = new Uint8Array(data)
 
+  // Use Otsu's method for automatic threshold if not specified
+  const t = threshold ?? otsuThreshold(pixels)
+  console.log(`Segmentation threshold: ${t}`)
+
   const binary = new Uint8Array(width * height)
   for (let i = 0; i < pixels.length; i++) {
-    binary[i] = pixels[i] > threshold ? 1 : 0
+    binary[i] = pixels[i] > t ? 1 : 0
   }
 
   const visited = new Uint8Array(width * height)
@@ -31,7 +35,53 @@ export async function segmentPieces(
     }
   }
 
-  return regions.filter(r => r.pixels.length > 500)
+  // Filter out noise (very small regions)
+  const minArea = Math.max(500, (width * height) * 0.001)
+  return regions
+    .filter(r => r.pixels.length > minArea)
+    .sort((a, b) => b.pixels.length - a.pixels.length) // largest first
+}
+
+/**
+ * Otsu's method — finds the optimal threshold that minimizes
+ * intra-class variance (separates foreground from background)
+ */
+function otsuThreshold(pixels: Uint8Array): number {
+  const hist = new Float64Array(256)
+  for (let i = 0; i < pixels.length; i++) {
+    hist[pixels[i]]++
+  }
+
+  const total = pixels.length
+  let sumAll = 0
+  for (let i = 0; i < 256; i++) sumAll += i * hist[i]
+
+  let sumBg = 0
+  let weightBg = 0
+  let maxVariance = 0
+  let bestThreshold = 128
+
+  for (let t = 0; t < 256; t++) {
+    weightBg += hist[t]
+    if (weightBg === 0) continue
+
+    const weightFg = total - weightBg
+    if (weightFg === 0) break
+
+    sumBg += t * hist[t]
+
+    const meanBg = sumBg / weightBg
+    const meanFg = (sumAll - sumBg) / weightFg
+
+    const variance = weightBg * weightFg * (meanBg - meanFg) ** 2
+
+    if (variance > maxVariance) {
+      maxVariance = variance
+      bestThreshold = t
+    }
+  }
+
+  return bestThreshold
 }
 
 function floodFill(
